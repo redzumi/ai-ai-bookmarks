@@ -60,9 +60,22 @@ type AnthropicMessageResponse = {
 };
 
 const parseJsonArguments = (raw: string) => {
+  const trimmed = raw.trim();
+
   try {
-    return JSON.parse(raw || "{}") as unknown;
+    return JSON.parse(trimmed || "{}") as unknown;
   } catch {
+    const jsonStart = trimmed.indexOf("{");
+    const jsonEnd = trimmed.lastIndexOf("}");
+
+    if (jsonStart >= 0 && jsonEnd > jsonStart) {
+      try {
+        return JSON.parse(trimmed.slice(jsonStart, jsonEnd + 1)) as unknown;
+      } catch {
+        // Fall through to the clearer error below.
+      }
+    }
+
     throw new Error("The AI provider returned invalid tool call JSON.");
   }
 };
@@ -173,6 +186,14 @@ export class AIClient {
     }
 
     if (message?.content) {
+      if (toolChoice === "auto") {
+        return {
+          id: `answer_user-${Date.now()}`,
+          name: "answer_user",
+          arguments: { content: message.content },
+        };
+      }
+
       return {
         id: `${toolChoice}-${Date.now()}`,
         name: toolChoice,
@@ -346,6 +367,24 @@ export class AIClient {
     );
 
     if (!toolUse || toolUse.type !== "tool_use") {
+      if (toolChoice === "auto") {
+        const text = result.content
+          ?.filter(
+            (block): block is { type: "text"; text: string } =>
+              block.type === "text"
+          )
+          .map((block) => block.text)
+          .join("\n");
+
+        if (text) {
+          return {
+            id: `answer_user-${Date.now()}`,
+            name: "answer_user",
+            arguments: { content: text },
+          };
+        }
+      }
+
       throw new Error("Anthropic did not return the requested tool call.");
     }
 

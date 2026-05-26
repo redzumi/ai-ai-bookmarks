@@ -1,5 +1,4 @@
 import { Storage } from "../storage/Storage";
-import { AIHandler } from "../utils/AIHandler";
 import { SimpleEventEmitter } from "../utils/SimpleEventEmitter";
 import {
   normalizeBookmarkImport,
@@ -27,11 +26,7 @@ export type BookmarkIcon = {
   value: string;
 };
 export type BookmarkIconsById = Record<string, BookmarkIcon>;
-export type Categories = { [key: string]: number[] };
-export type CategoriesByFolder = Record<string, Categories>;
 
-const CATEGORIES_STORAGE_KEY = "categories-by-folder";
-const LEGACY_CATEGORIES_STORAGE_KEY = "categories";
 const BOOKMARK_ICONS_STORAGE_KEY = "bookmark-icons";
 const APPLIED_REFACTOR_HISTORY_KEY = "applied-refactor-history";
 
@@ -39,12 +34,10 @@ export class Manager extends SimpleEventEmitter {
   public status: ManagerStatus = ManagerStatus.idle;
 
   private storage = new Storage();
-  private aiHandler = new AIHandler();
 
   private bookmarkTree: Bookmark[] = [];
   private bookmarks: Bookmark[] = [];
   private bookmarkIcons: BookmarkIconsById = {};
-  private categoriesByFolder: CategoriesByFolder = {};
 
   constructor() {
     super();
@@ -213,24 +206,8 @@ export class Manager extends SimpleEventEmitter {
     return record;
   }
 
-  async handleBookmarks(bookmarks: Bookmark[] = this.bookmarks, folderId = "all") {
-    this.setStatus(ManagerStatus.processing);
-
-    try {
-      const categories = await this.aiHandler.handleBookmarks(bookmarks);
-      await this.setCategories(folderId, categories);
-    } finally {
-      this.setStatus(ManagerStatus.idle);
-    }
-  }
-
-  getCategories(folderId = "all") {
-    return this.categoriesByFolder[folderId] ?? {};
-  }
-
   private async initialize() {
     await this.loadBookmarks();
-    await this.loadCategories();
     await this.loadBookmarkIcons();
   }
 
@@ -270,28 +247,6 @@ export class Manager extends SimpleEventEmitter {
     this.emit("bookmarksUpdate", this.bookmarks);
 
     return this.bookmarks;
-  }
-
-  private async loadCategories() {
-    let raw = await this.storage.getJSON<CategoriesByFolder | Categories>(
-      CATEGORIES_STORAGE_KEY,
-      {}
-    );
-
-    if (Object.keys(raw).length === 0) {
-      const legacyRaw = await this.storage.getJSON<Categories>(
-        LEGACY_CATEGORIES_STORAGE_KEY,
-        {}
-      );
-
-      if (Object.keys(legacyRaw).length > 0) {
-        raw = legacyRaw as Categories;
-      }
-    }
-
-    this.categoriesByFolder = this.normalizeCategoriesByFolder(raw);
-    this.emit("categoriesUpdate", this.categoriesByFolder);
-    return this.categoriesByFolder;
   }
 
   private async loadBookmarkIcons() {
@@ -440,33 +395,6 @@ export class Manager extends SimpleEventEmitter {
     }
 
     return { kind: "emoji", value };
-  }
-
-  private normalizeCategoriesByFolder(
-    raw: CategoriesByFolder | Categories
-  ): CategoriesByFolder {
-    const values = Object.values(raw);
-
-    if (values.length === 0) {
-      return {};
-    }
-
-    const looksLikeLegacyCategories = values.every((value) => Array.isArray(value));
-
-    if (looksLikeLegacyCategories) {
-      return { all: raw as Categories };
-    }
-
-    return raw as CategoriesByFolder;
-  }
-
-  async setCategories(folderId: string, categories: Categories) {
-    this.categoriesByFolder = {
-      ...this.categoriesByFolder,
-      [folderId]: categories,
-    };
-    await this.storage.setJSON(CATEGORIES_STORAGE_KEY, this.categoriesByFolder);
-    this.emit("categoriesUpdate", this.categoriesByFolder);
   }
 
   setStatus(status: ManagerStatus) {

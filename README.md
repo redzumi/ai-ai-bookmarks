@@ -22,7 +22,7 @@
 - Import bookmark JSON back into the selected folder or into the current workspace.
 - Send bookmark batches to an AI endpoint for categorization.
 - Store settings locally inside the extension instead of relying on a remote account.
-- Switch between OpenAI-compatible providers without changing the app logic.
+- Switch between major AI providers without changing the app logic.
 
 ## Features
 
@@ -44,7 +44,7 @@ The extension currently includes presets for:
 - ProxyAPI OpenAI-compatible endpoint
 - ProxyAPI OpenRouter-compatible endpoint
 
-If you want to add another compatible provider, update [`src/settings/openai.ts`](src/settings/openai.ts).
+If you want to add another compatible provider, update [`src/settings/ai.ts`](src/settings/ai.ts).
 
 ## Quick Start
 
@@ -109,7 +109,7 @@ Preview images are generated separately with `npm run preview:screenshots` and w
 ## Notes
 
 - The UI uses a local settings page inside the extension.
-- Endpoint presets live in [`src/settings/openai.ts`](src/settings/openai.ts).
+- Provider presets live in [`src/settings/ai.ts`](src/settings/ai.ts).
 - Bookmark handling logic lives in [`src/manager/Manager.ts`](src/manager/Manager.ts).
 
 ## License

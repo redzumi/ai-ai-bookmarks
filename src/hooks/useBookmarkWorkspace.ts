@@ -3,7 +3,6 @@ import {
   manager,
   type Bookmark,
   type BookmarkIconsById,
-  type Categories,
 } from "../manager/Manager";
 import {
   collectLeafBookmarks,
@@ -17,7 +16,6 @@ export const useBookmarkWorkspace = () => {
   );
   const [activeFolderId, setActiveFolderId] = useState<string | null>(null);
   const [activeSubfolderId, setActiveSubfolderId] = useState<string | null>(null);
-  const [categories, setCategories] = useState<Categories>({});
   const [bookmarkIcons, setBookmarkIcons] = useState<BookmarkIconsById>(
     manager.getBookmarkIcons()
   );
@@ -34,7 +32,6 @@ export const useBookmarkWorkspace = () => {
         : activeRootFolder,
     [activeSubfolderId, activeRootFolder, bookmarkTree]
   );
-  const currentFolderId = activeNode?.id ?? "all";
   const folderPathIds = useMemo(() => {
     const path: string[] = [];
     const walk = (nodes: Bookmark[], trail: string[]): boolean => {
@@ -73,19 +70,6 @@ export const useBookmarkWorkspace = () => {
       manager.off("treeUpdate", handleTreeUpdate);
     };
   }, []);
-
-  useEffect(() => {
-    const handleCategoriesUpdate = () => {
-      setCategories(manager.getCategories(currentFolderId));
-    };
-
-    manager.on("categoriesUpdate", handleCategoriesUpdate);
-    handleCategoriesUpdate();
-
-    return () => {
-      manager.off("categoriesUpdate", handleCategoriesUpdate);
-    };
-  }, [currentFolderId]);
 
   useEffect(() => {
     const handleBookmarkIconsUpdate = (nextIcons: BookmarkIconsById) => {
@@ -130,9 +114,7 @@ export const useBookmarkWorkspace = () => {
     activeSubfolderId,
     bookmarkTree,
     bookmarkIcons,
-    categories,
     currentBookmarks,
-    currentFolderId,
     folderPathIds,
     handleFolderChange,
     rootFolders,

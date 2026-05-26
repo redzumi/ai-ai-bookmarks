@@ -11,6 +11,9 @@
   "host_permissions": [
     "<all_urls>",
     "https://api.openai.com/*",
+    "https://api.deepseek.com/*",
+    "https://api.anthropic.com/*",
+    "https://generativelanguage.googleapis.com/*",
     "https://openrouter.ai/*",
     "https://api.groq.com/*",
     "https://api.proxyapi.ru/*"

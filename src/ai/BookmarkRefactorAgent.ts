@@ -1,9 +1,9 @@
 import type { Bookmark } from "../manager/Manager";
 import {
-  openAIClient,
-  type OpenAIChatMessage,
-  type OpenAIToolDefinition,
-} from "../utils/OpenAIClient";
+  aiClient,
+  type AIChatMessage,
+  type AIToolDefinition,
+} from "../utils/AIClient";
 import {
   normalizeRefactorPlan,
   toPlanningItems,
@@ -14,83 +14,80 @@ import {
 
 const CREATE_REFACTOR_PLAN_TOOL = "create_refactor_plan";
 
-const createRefactorPlanTool: OpenAIToolDefinition = {
-  type: "function",
-  function: {
-    name: CREATE_REFACTOR_PLAN_TOOL,
-    description:
-      "Create a virtual bookmark refactor plan. The plan must not mutate real browser bookmarks.",
-    parameters: {
-      type: "object",
-      additionalProperties: false,
-      properties: {
-        summary: {
-          type: "string",
-          description: "Short explanation of the proposed organization.",
-        },
-        folders: {
-          type: "array",
-          description:
-            "Future folder tree. Use at most two levels. Assign each bookmark id at most once.",
-          items: {
-            type: "object",
-            additionalProperties: false,
-            properties: {
-              title: { type: "string" },
-              bookmarkIds: {
-                type: "array",
-                items: { type: "string" },
-              },
-              children: {
-                type: "array",
-                items: {
-                  type: "object",
-                  additionalProperties: false,
-                  properties: {
-                    title: { type: "string" },
-                    bookmarkIds: {
-                      type: "array",
-                      items: { type: "string" },
-                    },
+const createRefactorPlanTool: AIToolDefinition = {
+  name: CREATE_REFACTOR_PLAN_TOOL,
+  description:
+    "Create a virtual bookmark refactor plan. The plan must not mutate real browser bookmarks.",
+  parameters: {
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      summary: {
+        type: "string",
+        description: "Short explanation of the proposed organization.",
+      },
+      folders: {
+        type: "array",
+        description:
+          "Future folder tree. Use at most two levels. Assign each bookmark id at most once.",
+        items: {
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            title: { type: "string" },
+            bookmarkIds: {
+              type: "array",
+              items: { type: "string" },
+            },
+            children: {
+              type: "array",
+              items: {
+                type: "object",
+                additionalProperties: false,
+                properties: {
+                  title: { type: "string" },
+                  bookmarkIds: {
+                    type: "array",
+                    items: { type: "string" },
                   },
-                  required: ["title", "bookmarkIds"],
                 },
+                required: ["title", "bookmarkIds"],
               },
             },
-            required: ["title", "bookmarkIds"],
           },
-        },
-        renameSuggestions: {
-          type: "array",
-          description:
-            "Optional bookmark rename suggestions. Only include these when renameBookmarks is requested.",
-          items: {
-            type: "object",
-            additionalProperties: false,
-            properties: {
-              bookmarkId: { type: "string" },
-              title: { type: "string" },
-            },
-            required: ["bookmarkId", "title"],
-          },
-        },
-        unchangedBookmarkIds: {
-          type: "array",
-          items: { type: "string" },
-        },
-        uncertainBookmarkIds: {
-          type: "array",
-          items: { type: "string" },
+          required: ["title", "bookmarkIds"],
         },
       },
-      required: [
-        "summary",
-        "folders",
-        "renameSuggestions",
-        "unchangedBookmarkIds",
-        "uncertainBookmarkIds",
-      ],
+      renameSuggestions: {
+        type: "array",
+        description:
+          "Optional bookmark rename suggestions. Only include these when renameBookmarks is requested.",
+        items: {
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            bookmarkId: { type: "string" },
+            title: { type: "string" },
+          },
+          required: ["bookmarkId", "title"],
+        },
+      },
+      unchangedBookmarkIds: {
+        type: "array",
+        items: { type: "string" },
+      },
+      uncertainBookmarkIds: {
+        type: "array",
+        items: { type: "string" },
+      },
     },
+    required: [
+      "summary",
+      "folders",
+      "renameSuggestions",
+      "unchangedBookmarkIds",
+      "uncertainBookmarkIds",
+    ],
   },
 };
 
@@ -125,7 +122,7 @@ export class BookmarkRefactorAgent {
     scope: BookmarkRefactorScope;
   }): Promise<BookmarkRefactorPlan> {
     const planningItems = toPlanningItems(bookmarks, pathByBookmarkId);
-    const messages: OpenAIChatMessage[] = [
+    const messages: AIChatMessage[] = [
       {
         role: "system",
         content:
@@ -157,32 +154,14 @@ export class BookmarkRefactorAgent {
       },
     ];
 
-    const response = await openAIClient.sendToolRequest({
+    const toolCall = await aiClient.createToolCall({
       messages,
       tools: [createRefactorPlanTool],
       toolChoice: CREATE_REFACTOR_PLAN_TOOL,
     });
 
-    const toolCall = response.choices?.[0]?.message?.tool_calls?.find(
-      (call) => call.function.name === CREATE_REFACTOR_PLAN_TOOL
-    );
-
-    if (!toolCall) {
-      throw new Error(
-        "The selected provider did not return a bookmark refactor tool call."
-      );
-    }
-
-    let rawPlan: unknown;
-
-    try {
-      rawPlan = JSON.parse(toolCall.function.arguments || "{}");
-    } catch {
-      throw new Error("The AI returned invalid refactor plan JSON.");
-    }
-
     return normalizeRefactorPlan({
-      rawPlan,
+      rawPlan: toolCall.arguments,
       scope,
       preferences,
     });

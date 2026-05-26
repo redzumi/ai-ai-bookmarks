@@ -8,11 +8,11 @@ import {
 } from "react";
 import { manager, ManagerStatus, type Bookmark } from "./manager/Manager";
 import {
-  DEFAULT_OPENAI_SETTINGS,
-  sanitizeOpenAISettings,
-  type OpenAISettings,
-} from "./settings/openai";
-import { openAIClient } from "./utils/OpenAIClient";
+  DEFAULT_AI_SETTINGS,
+  sanitizeAIProviderSettings,
+  type AIProviderSettings,
+} from "./settings/ai";
+import { aiClient } from "./utils/AIClient";
 import { useBookmarkWorkspace } from "./hooks/useBookmarkWorkspace";
 import { collectLeafBookmarks } from "./utils/bookmarkTree";
 import { bookmarkRefactorAgent } from "./ai/BookmarkRefactorAgent";
@@ -82,8 +82,8 @@ function App() {
   const [view, setView] = useState<View>("bookmarks");
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const importInputRef = useRef<HTMLInputElement | null>(null);
-  const [settings, setSettings] = useState<OpenAISettings>(
-    DEFAULT_OPENAI_SETTINGS
+  const [settings, setSettings] = useState<AIProviderSettings>(
+    DEFAULT_AI_SETTINGS
   );
   const [isSavingSettings, setIsSavingSettings] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -110,7 +110,6 @@ function App() {
     activeSubfolderId,
     bookmarkTree,
     bookmarkIcons,
-    categories,
     currentBookmarks,
     folderPathIds,
     handleFolderChange,
@@ -151,7 +150,7 @@ function App() {
   }, []);
 
   useEffect(() => {
-    void openAIClient.getSettings().then(setSettings).catch(console.error);
+    void aiClient.getSettings().then(setSettings).catch(console.error);
   }, []);
 
   useEffect(() => {
@@ -165,12 +164,6 @@ function App() {
     });
   }, [allLeafBookmarks]);
 
-  const handledBookmarksCount = Object.values(categories).reduce(
-    (total, category) => total + category.length,
-    0
-  );
-
-  const activeCategoryCount = Object.keys(categories).length;
   const nonFolderBookmarksCount = currentBookmarks.length;
 
   const handleViewChange = (nextView: View) => {
@@ -244,8 +237,8 @@ function App() {
     }
   };
 
-  const updateSetting = (key: keyof OpenAISettings) => (
-    event: ChangeEvent<HTMLInputElement>
+  const updateSetting = (key: keyof AIProviderSettings) => (
+    event: ChangeEvent<HTMLInputElement | HTMLSelectElement>
   ) => {
     setSettings((current) => ({
       ...current,
@@ -259,10 +252,10 @@ function App() {
     setErrorMessage(null);
 
     try {
-      const nextSettings = sanitizeOpenAISettings(settings);
+      const nextSettings = sanitizeAIProviderSettings(settings);
 
       setSettings(nextSettings);
-      await openAIClient.saveSettings(nextSettings);
+      await aiClient.saveSettings(nextSettings);
     } catch (error) {
       console.error(error);
       setErrorMessage("Failed to save settings");
@@ -441,12 +434,14 @@ function App() {
               <span className="mini-stat__value">{nonFolderBookmarksCount}</span>
             </div>
             <div className="mini-stat">
-              <span className="mini-stat__label">AI grouped</span>
-              <span className="mini-stat__value">{handledBookmarksCount}</span>
+              <span className="mini-stat__label">Selected</span>
+              <span className="mini-stat__value">{selectedBookmarkIds.size}</span>
             </div>
             <div className="mini-stat">
-              <span className="mini-stat__label">Categories</span>
-              <span className="mini-stat__value">{activeCategoryCount}</span>
+              <span className="mini-stat__label">AI plan</span>
+              <span className="mini-stat__value">
+                {activePlan ? activePlan.folders.length : "None"}
+              </span>
             </div>
           </div>
         </header>
@@ -499,7 +494,7 @@ function App() {
           <section className="settings-stage">
             <div className="settings-stage__intro">
               <span className="settings-stage__eyebrow">Configuration</span>
-              <h2>Connect an OpenAI-compatible provider.</h2>
+              <h2>Connect an AI provider.</h2>
               <p>
                 Keep the token local, switch providers when needed, and use any
                 endpoint that speaks the chat completions API.
@@ -507,7 +502,7 @@ function App() {
             </div>
             <SettingsPanel
               isSaving={isSavingSettings}
-              onReset={() => setSettings(DEFAULT_OPENAI_SETTINGS)}
+              onReset={() => setSettings(DEFAULT_AI_SETTINGS)}
               onSave={saveSettings}
               settings={settings}
               onUpdate={updateSetting}
@@ -557,8 +552,8 @@ function App() {
                   <span className="stat-pill__value">{nonFolderBookmarksCount}</span>
                 </div>
                 <div className="stat-pill">
-                  <span className="stat-pill__label">AI done</span>
-                  <span className="stat-pill__value">{handledBookmarksCount}</span>
+                  <span className="stat-pill__label">Selected</span>
+                  <span className="stat-pill__value">{selectedBookmarkIds.size}</span>
                 </div>
               </div>
 
@@ -569,17 +564,6 @@ function App() {
                 onToggleBookmarkSelection={toggleBookmarkSelection}
                 selectedBookmarkIds={selectedBookmarkIds}
               />
-
-              {Object.keys(categories).length > 0 && (
-                <div className="categories-strip">
-                  {Object.entries(categories).map(([key, value]) => (
-                    <div key={key} className="category-chip">
-                      <span>{key}</span>
-                      <b>{value.length}</b>
-                    </div>
-                  ))}
-                </div>
-              )}
             </section>
 
             <aside className="ai-panel">

@@ -24,6 +24,10 @@ export type NormalizedToolCall = {
   arguments: unknown;
 };
 
+export type AITextResponse = {
+  content: string;
+};
+
 type OpenAIChatCompletionsResponse = {
   choices?: Array<{
     message?: {
@@ -118,6 +122,22 @@ export class AIClient {
     });
   }
 
+  async sendTextRequest(messages: AIChatMessage[]): Promise<AITextResponse> {
+    const settings = await this.getSettings();
+
+    if (!settings.apiKey.trim()) {
+      throw new Error(`${getProviderOption(settings.provider).label} API key is not configured`);
+    }
+
+    const option = getProviderOption(settings.provider);
+
+    if (option.transport === "anthropic") {
+      return this.sendAnthropicTextRequest(messages, settings);
+    }
+
+    return this.sendOpenAICompatibleTextRequest(messages, settings);
+  }
+
   private async createOpenAICompatibleToolCall({
     messages,
     settings,
@@ -163,6 +183,41 @@ export class AIClient {
     throw new Error(
       `${getProviderOption(settings.provider).label} did not return the requested tool call.`
     );
+  }
+
+  private async sendOpenAICompatibleTextRequest(
+    messages: AIChatMessage[],
+    settings: AIProviderSettings
+  ): Promise<AITextResponse> {
+    const response = await fetch(
+      `${settings.baseUrl.replace(/\/$/, "")}/chat/completions`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${settings.apiKey.trim()}`,
+        },
+        body: JSON.stringify({
+          model: settings.model,
+          messages,
+        }),
+      }
+    );
+
+    if (!response.ok) {
+      throw new Error(
+        `${getProviderOption(settings.provider).label} request failed with ${
+          response.status
+        }: ${await response.text()}`
+      );
+    }
+
+    const result = (await response.json()) as OpenAIChatCompletionsResponse;
+    return {
+      content:
+        result.choices?.[0]?.message?.content ??
+        "I could not produce a response.",
+    };
   }
 
   private async sendOpenAICompatibleToolRequest({
@@ -292,6 +347,49 @@ export class AIClient {
       id: toolUse.id,
       name: toolUse.name,
       arguments: toolUse.input,
+    };
+  }
+
+  private async sendAnthropicTextRequest(
+    messages: AIChatMessage[],
+    settings: AIProviderSettings
+  ): Promise<AITextResponse> {
+    const systemMessage = messages.find((message) => message.role === "system");
+    const anthropicMessages = messages
+      .filter((message) => message.role !== "system")
+      .map((message) => ({
+        role: message.role === "assistant" ? "assistant" : "user",
+        content: message.content,
+      }));
+    const response = await fetch(`${settings.baseUrl.replace(/\/$/, "")}/messages`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "anthropic-version": "2023-06-01",
+        "x-api-key": settings.apiKey.trim(),
+      },
+      body: JSON.stringify({
+        model: settings.model,
+        max_tokens: 2048,
+        ...(systemMessage ? { system: systemMessage.content } : {}),
+        messages: anthropicMessages,
+      }),
+    });
+
+    if (!response.ok) {
+      throw new Error(`Anthropic request failed with ${response.status}: ${await response.text()}`);
+    }
+
+    const result = (await response.json()) as AnthropicMessageResponse;
+    return {
+      content:
+        result.content
+          ?.filter(
+            (block): block is { type: "text"; text: string } =>
+              block.type === "text"
+          )
+          .map((block) => block.text)
+          .join("\n") || "I could not produce a response.",
     };
   }
 }

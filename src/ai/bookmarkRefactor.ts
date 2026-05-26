@@ -56,6 +56,7 @@ export type AppliedRefactorRecord = {
   movedBookmarkIds: string[];
   planId: string;
   renamedBookmarkIds: string[];
+  removedFolderIds: string[];
 };
 
 export type BookmarkPlanningItem = {

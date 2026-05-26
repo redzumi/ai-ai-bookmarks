@@ -183,6 +183,10 @@ export class Manager extends SimpleEventEmitter {
       }
     }
 
+    const removedFolderIds = await this.removeEmptyDescendantFolders(
+      plan.scope.parentFolderId,
+      new Set(createdFolderIds)
+    );
     await this.loadBookmarks();
 
     const record: AppliedRefactorRecord = {
@@ -192,6 +196,7 @@ export class Manager extends SimpleEventEmitter {
       movedBookmarkIds,
       planId: plan.id,
       renamedBookmarkIds,
+      removedFolderIds,
     };
 
     const history = await this.storage.getJSON<AppliedRefactorRecord[]>(
@@ -358,6 +363,80 @@ export class Manager extends SimpleEventEmitter {
         });
       }
     );
+  }
+
+  private async getBookmarkSubTree(bookmarkId: string) {
+    return await new Promise<Bookmark[]>((resolve, reject) => {
+      chrome.bookmarks.getSubTree(bookmarkId, (nodes) => {
+        const lastError = chrome.runtime?.lastError;
+
+        if (lastError) {
+          reject(new Error(lastError.message));
+          return;
+        }
+
+        resolve(this.normalizeTree(nodes as Bookmark[]));
+      });
+    });
+  }
+
+  private async removeBookmarkFolder(folderId: string) {
+    await new Promise<void>((resolve, reject) => {
+      chrome.bookmarks.remove(folderId, () => {
+        const lastError = chrome.runtime?.lastError;
+
+        if (lastError) {
+          reject(new Error(lastError.message));
+          return;
+        }
+
+        resolve();
+      });
+    });
+  }
+
+  private async removeEmptyDescendantFolders(
+    parentFolderId: string,
+    preservedFolderIds: Set<string>
+  ) {
+    const [root] = await this.getBookmarkSubTree(parentFolderId);
+    const removedFolderIds: string[] = [];
+
+    const prune = async (node: Bookmark): Promise<boolean> => {
+      if (!node.folder) {
+        return false;
+      }
+
+      const children = node.children ?? [];
+      let hasRemainingChildren = false;
+
+      for (const child of children) {
+        const childWasRemoved = await prune(child);
+
+        if (!childWasRemoved) {
+          hasRemainingChildren = true;
+        }
+      }
+
+      if (
+        node.id !== parentFolderId &&
+        !preservedFolderIds.has(node.id) &&
+        !hasRemainingChildren &&
+        children.every((child) => child.folder)
+      ) {
+        await this.removeBookmarkFolder(node.id);
+        removedFolderIds.push(node.id);
+        return true;
+      }
+
+      return false;
+    };
+
+    if (root) {
+      await prune(root);
+    }
+
+    return removedFolderIds;
   }
 
   readBookmarks(tree: Bookmark[], items: Bookmark[]) {

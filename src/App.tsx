@@ -15,6 +15,7 @@ import {
 import { aiClient } from "./utils/AIClient";
 import { useBookmarkWorkspace } from "./hooks/useBookmarkWorkspace";
 import { collectLeafBookmarks } from "./utils/bookmarkTree";
+import { bookmarkChatAgent } from "./ai/BookmarkChatAgent";
 import { bookmarkRefactorAgent } from "./ai/BookmarkRefactorAgent";
 import {
   DEFAULT_REFACTOR_PREFERENCES,
@@ -31,7 +32,12 @@ import fullLogo from "./assets/full-logo.svg";
 
 import "./App.css";
 
-type View = "bookmarks" | "settings";
+type View = "bookmarks" | "chat" | "refactor" | "settings";
+type AgentChatMessage = {
+  id: string;
+  role: "agent" | "user" | "system";
+  content: string;
+};
 
 const scopeLabels: Record<BookmarkRefactorScopeMode, string> = {
   allBookmarks: "All bookmarks",
@@ -77,6 +83,22 @@ const countPlanFolderBookmarks = (
     0
   );
 
+const createChatMessage = (
+  role: AgentChatMessage["role"],
+  content: string
+): AgentChatMessage => ({
+  id: `${role}-${Date.now().toString(36)}-${Math.random()
+    .toString(36)
+    .slice(2, 8)}`,
+  role,
+  content,
+});
+
+const messageRequestsRefactor = (message: string) =>
+  /\b(organize|organise|refactor|sort|move|folder|folders|clean|cleanup|group|разлож|организ|рефактор|перемест|папк|сгрупп|почист)\b/i.test(
+    message
+  );
+
 function App() {
   const [status, setStatus] = useState(manager.status);
   const [view, setView] = useState<View>("bookmarks");
@@ -95,14 +117,18 @@ function App() {
   const [refactorPreferences, setRefactorPreferences] =
     useState<BookmarkRefactorPreferences>(DEFAULT_REFACTOR_PREFERENCES);
   const [chatInput, setChatInput] = useState("");
-  const [chatMessages, setChatMessages] = useState<string[]>([
-    "Tell the agent how you want this bookmark area organized.",
+  const [chatMessages, setChatMessages] = useState<AgentChatMessage[]>([
+    createChatMessage(
+      "agent",
+      "Ask me about the current bookmark workspace. I can summarize the selected scope, and refactoring lives in the AI Refactor tab."
+    ),
   ]);
   const [activePlan, setActivePlan] = useState<BookmarkRefactorPlan | null>(null);
   const [lastApplyRecord, setLastApplyRecord] =
     useState<AppliedRefactorRecord | null>(null);
   const [isPlanning, setIsPlanning] = useState(false);
   const [isApplyingPlan, setIsApplyingPlan] = useState(false);
+  const [isChatThinking, setIsChatThinking] = useState(false);
 
   const {
     activeNode,
@@ -300,7 +326,7 @@ function App() {
     return currentBookmarks;
   };
 
-  const createRefactorPlan = async () => {
+  const createRefactorPlan = async (instructionOverride?: string) => {
     if (!activeNode?.id) {
       setErrorMessage("Select a folder before planning with AI");
       return;
@@ -319,6 +345,7 @@ function App() {
 
     try {
       const chatInstruction =
+        instructionOverride?.trim() ||
         chatInput.trim() ||
         "Refactor these bookmarks into a useful two-level folder structure.";
       const plan = await bookmarkRefactorAgent.createPlan({
@@ -337,16 +364,78 @@ function App() {
       setActivePlan(plan);
       setChatMessages((current) => [
         ...current,
-        `You: ${chatInstruction}`,
-        `Agent: ${plan.summary}`,
+        createChatMessage("agent", `${plan.summary} Review the future tree, then apply it when ready.`),
       ]);
     } catch (error) {
       console.error(error);
+      setChatMessages((current) => [
+        ...current,
+        createChatMessage(
+          "system",
+          error instanceof Error ? error.message : "Failed to create AI plan"
+        ),
+      ]);
       setErrorMessage(
         error instanceof Error ? error.message : "Failed to create AI plan"
       );
     } finally {
       setIsPlanning(false);
+    }
+  };
+
+  const sendAgentMessage = async () => {
+    const message = chatInput.trim();
+
+    if (!message || isChatThinking || isPlanning) {
+      return;
+    }
+
+    setChatInput("");
+    setView("chat");
+    setChatMessages((current) => [
+      ...current,
+      createChatMessage("user", message),
+    ]);
+    setIsChatThinking(true);
+
+    try {
+      if (messageRequestsRefactor(message)) {
+        await createRefactorPlan(message);
+        setChatMessages((current) => [
+          ...current,
+          createChatMessage(
+            "agent",
+            "I prepared a pending refactor plan. Review the preview below or in AI Refactor, then approve it explicitly if it looks right."
+          ),
+        ]);
+        return;
+      }
+
+      const response = await bookmarkChatAgent.reply({
+        message,
+        context: {
+          activeFolderTitle: activeNode?.title || "Bookmarks",
+          bookmarks: getRefactorBookmarks(),
+          scopeMode: refactorScopeMode,
+          selectedCount: selectedBookmarkIds.size,
+        },
+      });
+
+      setChatMessages((current) => [
+        ...current,
+        createChatMessage("agent", response.content),
+      ]);
+    } catch (error) {
+      console.error(error);
+      setChatMessages((current) => [
+        ...current,
+        createChatMessage(
+          "system",
+          error instanceof Error ? error.message : "Failed to run chat agent"
+        ),
+      ]);
+    } finally {
+      setIsChatThinking(false);
     }
   };
 
@@ -384,7 +473,10 @@ function App() {
       setSelectedBookmarkIds(new Set());
       setChatMessages((current) => [
         ...current,
-        `Applied plan ${record.planId}: moved ${record.movedBookmarkIds.length} bookmarks.`,
+        createChatMessage(
+          "agent",
+          `Applied the plan: moved ${record.movedBookmarkIds.length} bookmarks and cleaned ${record.removedFolderIds.length} empty folders.`
+        ),
       ]);
     } catch (error) {
       console.error(error);
@@ -395,6 +487,225 @@ function App() {
       setIsApplyingPlan(false);
     }
   };
+
+  const renderAgentChat = () => (
+    <section className="agent-chat-stage">
+      <div className="agent-chat">
+        <div className="ai-panel__header">
+          <div>
+            <span className="ai-panel__eyebrow">Chat</span>
+            <h2>AI Chat</h2>
+          </div>
+          <span className="ai-panel__badge">{getRefactorBookmarks().length} in scope</span>
+        </div>
+
+        <div className="ai-conversation" aria-label="Agent chat">
+          {chatMessages.map((message) => (
+            <div
+              key={message.id}
+              className={`ai-message ai-message--${message.role}`}
+            >
+              <span className="ai-message__role">
+                {message.role === "user"
+                  ? "You"
+                  : message.role === "agent"
+                    ? "Agent"
+                    : "System"}
+              </span>
+              <p>{message.content}</p>
+            </div>
+          ))}
+          {(isChatThinking || isPlanning) && (
+            <div className="ai-message ai-message--agent">
+              <span className="ai-message__role">Agent</span>
+              <p>
+                {isPlanning
+                  ? "Preparing a pending action for approval..."
+                  : "Thinking..."}
+              </p>
+            </div>
+          )}
+        </div>
+
+        <div className="ai-composer">
+          <textarea
+            className="textarea textarea-bordered"
+            rows={3}
+            value={chatInput}
+            onChange={(event) => setChatInput(event.target.value)}
+            onKeyDown={(event) => {
+              if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+                event.preventDefault();
+                void sendAgentMessage();
+              }
+            }}
+            placeholder="Ask about the current workspace or selected bookmarks"
+          />
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            disabled={
+              chatInput.trim().length === 0 || isChatThinking || isPlanning
+            }
+            onClick={() => void sendAgentMessage()}
+          >
+            {isChatThinking || isPlanning ? "Working..." : "Send"}
+          </button>
+        </div>
+
+        {activePlan && (
+          <div className="ai-plan">
+            <div className="ai-plan__header">
+              <span>Pending approval</span>
+              <b>{activePlan.scope.bookmarkIds.length}</b>
+            </div>
+            <p>{activePlan.summary}</p>
+            <button
+              type="button"
+              className="btn btn-outline btn-sm"
+              disabled={isApplyingPlan}
+              onClick={applyRefactorPlan}
+            >
+              {isApplyingPlan ? "Applying..." : "Approve and apply"}
+            </button>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+
+  const renderRefactorPanel = (stage = false) => (
+    <aside className={stage ? "ai-panel ai-panel--stage" : "ai-panel"}>
+      <div className="ai-panel__header">
+        <div>
+          <span className="ai-panel__eyebrow">Workflow</span>
+          <h2>AI Refactor</h2>
+        </div>
+        <span className="ai-panel__badge">{selectedBookmarkIds.size} selected</span>
+      </div>
+
+      <label className="ai-field">
+        <span>Instruction</span>
+        <textarea
+          className="textarea textarea-bordered"
+          rows={3}
+          value={chatInput}
+          onChange={(event) => setChatInput(event.target.value)}
+          placeholder="Example: keep work links unchanged, group docs by provider"
+        />
+      </label>
+
+      <label className="ai-field">
+        <span>Scope</span>
+        <select
+          className="select select-bordered select-sm"
+          value={refactorScopeMode}
+          onChange={(event) =>
+            setRefactorScopeMode(event.target.value as BookmarkRefactorScopeMode)
+          }
+        >
+          {Object.entries(scopeLabels).map(([value, label]) => (
+            <option key={value} value={value}>
+              {label}
+            </option>
+          ))}
+        </select>
+      </label>
+
+      <label className="ai-field">
+        <span>Naming</span>
+        <select
+          className="select select-bordered select-sm"
+          value={refactorPreferences.namingPreset}
+          onChange={(event) =>
+            updateRefactorPreference(
+              "namingPreset",
+              event.target.value as BookmarkNamingPreset
+            )
+          }
+        >
+          {Object.entries(namingPresetLabels).map(([value, label]) => (
+            <option key={value} value={value}>
+              {label}
+            </option>
+          ))}
+        </select>
+      </label>
+
+      <label className="ai-check">
+        <input
+          type="checkbox"
+          className="checkbox checkbox-sm"
+          checked={refactorPreferences.renameBookmarks}
+          onChange={(event) =>
+            updateRefactorPreference("renameBookmarks", event.target.checked)
+          }
+        />
+        <span>Suggest bookmark renames</span>
+      </label>
+
+      <button
+        type="button"
+        className="btn btn-primary btn-sm"
+        disabled={isPlanning}
+        onClick={() => void createRefactorPlan()}
+      >
+        {isPlanning ? "Planning..." : "Draft default plan"}
+      </button>
+
+      {activePlan && (
+        <div className="ai-plan">
+          <div className="ai-plan__header">
+            <span>Future tree</span>
+            <b>{activePlan.scope.bookmarkIds.length}</b>
+          </div>
+          <p>{activePlan.summary}</p>
+
+          <div className="ai-plan__tree">
+            {activePlan.folders.map((folder) => (
+              <div key={folder.title} className="ai-plan-folder">
+                <div className="ai-plan-folder__row">
+                  <span>{folder.title}</span>
+                  <b>{countPlanFolderBookmarks(folder)}</b>
+                </div>
+                {(folder.children ?? []).map((child) => (
+                  <div
+                    key={`${folder.title}-${child.title}`}
+                    className="ai-plan-folder__row ai-plan-folder__row--child"
+                  >
+                    <span>{child.title}</span>
+                    <b>{child.bookmarkIds.length}</b>
+                  </div>
+                ))}
+              </div>
+            ))}
+          </div>
+
+          <div className="ai-plan__meta">
+            <span>Unchanged {activePlan.unchangedBookmarkIds.length}</span>
+            <span>Uncertain {activePlan.uncertainBookmarkIds.length}</span>
+            <span>Renames {activePlan.renameSuggestions.length}</span>
+          </div>
+
+          <button
+            type="button"
+            className="btn btn-outline btn-sm"
+            disabled={isApplyingPlan}
+            onClick={applyRefactorPlan}
+          >
+            {isApplyingPlan ? "Applying..." : "Apply with backup"}
+          </button>
+        </div>
+      )}
+
+      {lastApplyRecord && (
+        <div className="ai-apply-record">
+          Applied {lastApplyRecord.movedBookmarkIds.length} moves and cleaned{" "}
+          {lastApplyRecord.removedFolderIds.length} empty old folders.
+        </div>
+      )}
+    </aside>
+  );
 
   return (
     <div className="app">
@@ -457,6 +768,20 @@ function App() {
             </button>
             <button
               type="button"
+              className={view === "chat" ? "tab tab-active" : "tab"}
+              onClick={() => handleViewChange("chat")}
+            >
+              AI Chat
+            </button>
+            <button
+              type="button"
+              className={view === "refactor" ? "tab tab-active" : "tab"}
+              onClick={() => handleViewChange("refactor")}
+            >
+              AI Refactor
+            </button>
+            <button
+              type="button"
               className={view === "settings" ? "tab tab-active" : "tab"}
               onClick={() => handleViewChange("settings")}
             >
@@ -479,9 +804,9 @@ function App() {
                   type="button"
                   className="btn btn-neutral btn-sm app-ai-button"
                   disabled={isPlanning}
-                  onClick={createRefactorPlan}
+                  onClick={() => setView("refactor")}
                 >
-                  {isPlanning ? "Planning..." : "Refactor with AI"}
+                  Open refactor
                 </button>
               </>
             )}
@@ -508,6 +833,10 @@ function App() {
               onUpdate={updateSetting}
             />
           </section>
+        ) : view === "chat" ? (
+          renderAgentChat()
+        ) : view === "refactor" ? (
+          <section className="ai-stage">{renderRefactorPanel(true)}</section>
         ) : (
           <div className="workspace">
             <FolderSidebar
@@ -566,162 +895,7 @@ function App() {
               />
             </section>
 
-            <aside className="ai-panel">
-              <div className="ai-panel__header">
-                <div>
-                  <span className="ai-panel__eyebrow">Agent</span>
-                  <h2>AI refactor</h2>
-                </div>
-                <span className="ai-panel__badge">
-                  {selectedBookmarkIds.size} selected
-                </span>
-              </div>
-
-              <label className="ai-field">
-                <span>Scope</span>
-                <select
-                  className="select select-bordered select-sm"
-                  value={refactorScopeMode}
-                  onChange={(event) =>
-                    setRefactorScopeMode(
-                      event.target.value as BookmarkRefactorScopeMode
-                    )
-                  }
-                >
-                  {Object.entries(scopeLabels).map(([value, label]) => (
-                    <option key={value} value={value}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <label className="ai-field">
-                <span>Naming</span>
-                <select
-                  className="select select-bordered select-sm"
-                  value={refactorPreferences.namingPreset}
-                  onChange={(event) =>
-                    updateRefactorPreference(
-                      "namingPreset",
-                      event.target.value as BookmarkNamingPreset
-                    )
-                  }
-                >
-                  {Object.entries(namingPresetLabels).map(([value, label]) => (
-                    <option key={value} value={value}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <label className="ai-check">
-                <input
-                  type="checkbox"
-                  className="checkbox checkbox-sm"
-                  checked={refactorPreferences.renameBookmarks}
-                  onChange={(event) =>
-                    updateRefactorPreference("renameBookmarks", event.target.checked)
-                  }
-                />
-                <span>Suggest bookmark renames</span>
-              </label>
-
-              <label className="ai-field">
-                <span>Custom instruction</span>
-                <textarea
-                  className="textarea textarea-bordered"
-                  rows={3}
-                  value={refactorPreferences.customInstruction}
-                  onChange={(event) =>
-                    updateRefactorPreference(
-                      "customInstruction",
-                      event.target.value
-                    )
-                  }
-                  placeholder="Example: keep work links unchanged, group docs by provider"
-                />
-              </label>
-
-              <div className="ai-chat">
-                {chatMessages.map((message, index) => (
-                  <p key={`${message}-${index}`}>{message}</p>
-                ))}
-              </div>
-
-              <label className="ai-field">
-                <span>Message</span>
-                <textarea
-                  className="textarea textarea-bordered"
-                  rows={3}
-                  value={chatInput}
-                  onChange={(event) => setChatInput(event.target.value)}
-                  placeholder="Organize this into dev, product, design, and reading"
-                />
-              </label>
-
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                disabled={isPlanning}
-                onClick={createRefactorPlan}
-              >
-                {isPlanning ? "Planning..." : "Create virtual plan"}
-              </button>
-
-              {activePlan && (
-                <div className="ai-plan">
-                  <div className="ai-plan__header">
-                    <span>Future tree</span>
-                    <b>{activePlan.scope.bookmarkIds.length}</b>
-                  </div>
-                  <p>{activePlan.summary}</p>
-
-                  <div className="ai-plan__tree">
-                    {activePlan.folders.map((folder) => (
-                      <div key={folder.title} className="ai-plan-folder">
-                        <div className="ai-plan-folder__row">
-                          <span>{folder.title}</span>
-                          <b>{countPlanFolderBookmarks(folder)}</b>
-                        </div>
-                        {(folder.children ?? []).map((child) => (
-                          <div
-                            key={`${folder.title}-${child.title}`}
-                            className="ai-plan-folder__row ai-plan-folder__row--child"
-                          >
-                            <span>{child.title}</span>
-                            <b>{child.bookmarkIds.length}</b>
-                          </div>
-                        ))}
-                      </div>
-                    ))}
-                  </div>
-
-                  <div className="ai-plan__meta">
-                    <span>Unchanged {activePlan.unchangedBookmarkIds.length}</span>
-                    <span>Uncertain {activePlan.uncertainBookmarkIds.length}</span>
-                    <span>Renames {activePlan.renameSuggestions.length}</span>
-                  </div>
-
-                  <button
-                    type="button"
-                    className="btn btn-outline btn-sm"
-                    disabled={isApplyingPlan}
-                    onClick={applyRefactorPlan}
-                  >
-                    {isApplyingPlan ? "Applying..." : "Apply with backup"}
-                  </button>
-                </div>
-              )}
-
-              {lastApplyRecord && (
-                <div className="ai-apply-record">
-                  Applied {lastApplyRecord.movedBookmarkIds.length} moves. Backup
-                  saved in local history.
-                </div>
-              )}
-            </aside>
+            {renderRefactorPanel()}
           </div>
         )}
         <input

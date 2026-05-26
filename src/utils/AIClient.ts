@@ -161,7 +161,7 @@ export class AIClient {
     });
     const message = result.choices?.[0]?.message;
     const toolCall = message?.tool_calls?.find(
-      (call) => call.function.name === toolChoice
+      (call) => toolChoice === "auto" || call.function.name === toolChoice
     );
 
     if (toolCall) {
@@ -181,7 +181,7 @@ export class AIClient {
     }
 
     throw new Error(
-      `${getProviderOption(settings.provider).label} did not return the requested tool call.`
+      `${getProviderOption(settings.provider).label} did not return a tool call.`
     );
   }
 
@@ -246,7 +246,7 @@ export class AIClient {
           parameters: tool.parameters,
         },
       })),
-      ...(forceToolChoice
+      ...(forceToolChoice && toolChoice !== "auto"
         ? {
             tool_choice: {
               type: "function",
@@ -323,10 +323,14 @@ export class AIClient {
           description: tool.description,
           input_schema: tool.parameters,
         })),
-        tool_choice: {
-          type: "tool",
-          name: toolChoice,
-        },
+        ...(toolChoice === "auto"
+          ? { tool_choice: { type: "auto" } }
+          : {
+              tool_choice: {
+                type: "tool",
+                name: toolChoice,
+              },
+            }),
       }),
     });
 
@@ -336,7 +340,9 @@ export class AIClient {
 
     const result = (await response.json()) as AnthropicMessageResponse;
     const toolUse = result.content?.find(
-      (block) => block.type === "tool_use" && block.name === toolChoice
+      (block) =>
+        block.type === "tool_use" &&
+        (toolChoice === "auto" || block.name === toolChoice)
     );
 
     if (!toolUse || toolUse.type !== "tool_use") {

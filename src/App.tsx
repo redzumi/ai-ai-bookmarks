@@ -99,6 +99,67 @@ const messageRequestsRefactor = (message: string) =>
     message
   );
 
+const escapeHtml = (value: string) =>
+  value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+
+const renderInlineMarkdown = (value: string) =>
+  escapeHtml(value)
+    .replace(
+      /\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g,
+      '<a href="$2" target="_blank" rel="noreferrer">$1</a>'
+    )
+    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+
+const renderMarkdown = (value: string) => {
+  const lines = value.split(/\r?\n/);
+  const html: string[] = [];
+  let listItems: string[] = [];
+
+  const flushList = () => {
+    if (listItems.length === 0) {
+      return;
+    }
+
+    html.push(`<ul>${listItems.map((item) => `<li>${item}</li>`).join("")}</ul>`);
+    listItems = [];
+  };
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+
+    if (!trimmed) {
+      flushList();
+      continue;
+    }
+
+    const heading = trimmed.match(/^(#{1,3})\s+(.+)$/);
+    if (heading) {
+      flushList();
+      const level = heading[1].length + 2;
+      html.push(`<h${level}>${renderInlineMarkdown(heading[2])}</h${level}>`);
+      continue;
+    }
+
+    const listItem = trimmed.match(/^[-*]\s+(.+)$/);
+    if (listItem) {
+      listItems.push(renderInlineMarkdown(listItem[1]));
+      continue;
+    }
+
+    flushList();
+    html.push(`<p>${renderInlineMarkdown(trimmed)}</p>`);
+  }
+
+  flushList();
+  return html.join("");
+};
+
 function App() {
   const [status, setStatus] = useState(manager.status);
   const [view, setView] = useState<View>("bookmarks");
@@ -414,17 +475,34 @@ function App() {
       const response = await bookmarkChatAgent.reply({
         message,
         context: {
+          allBookmarks: allLeafBookmarks,
           activeFolderTitle: activeNode?.title || "Bookmarks",
-          bookmarks: getRefactorBookmarks(),
+          currentScopeBookmarks: getRefactorBookmarks(),
+          pathByBookmarkId,
+          preferences: refactorPreferences,
+          scope: {
+            mode: refactorScopeMode,
+            parentFolderId: activeNode?.id || rootFolders[0]?.id || "1",
+            parentFolderTitle: activeNode?.title || "Bookmarks",
+            bookmarkIds: getRefactorBookmarks().map((bookmark) => bookmark.id),
+          },
           scopeMode: refactorScopeMode,
           selectedCount: selectedBookmarkIds.size,
         },
       });
 
-      setChatMessages((current) => [
-        ...current,
-        createChatMessage("agent", response.content),
-      ]);
+      if (response.kind === "refactor_plan") {
+        setActivePlan(response.plan);
+        setChatMessages((current) => [
+          ...current,
+          createChatMessage("agent", response.content),
+        ]);
+      } else {
+        setChatMessages((current) => [
+          ...current,
+          createChatMessage("agent", response.content),
+        ]);
+      }
     } catch (error) {
       console.error(error);
       setChatMessages((current) => [
@@ -512,7 +590,16 @@ function App() {
                     ? "Agent"
                     : "System"}
               </span>
-              <p>{message.content}</p>
+              {message.role === "user" ? (
+                <p>{message.content}</p>
+              ) : (
+                <div
+                  className="ai-message__markdown"
+                  dangerouslySetInnerHTML={{
+                    __html: renderMarkdown(message.content),
+                  }}
+                />
+              )}
             </div>
           ))}
           {(isChatThinking || isPlanning) && (
@@ -534,7 +621,7 @@ function App() {
             value={chatInput}
             onChange={(event) => setChatInput(event.target.value)}
             onKeyDown={(event) => {
-              if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+              if (event.key === "Enter" && !event.shiftKey) {
                 event.preventDefault();
                 void sendAgentMessage();
               }

@@ -860,12 +860,51 @@
 }
 
 .ai-message p,
+.ai-message__markdown p,
+.ai-message__markdown ul,
+.ai-message__markdown h3,
+.ai-message__markdown h4,
+.ai-message__markdown h5,
 .ai-plan p,
 .ai-apply-record {
   margin: 0;
   color: rgba(203, 213, 225, 0.82);
   font-size: 0.78rem;
   line-height: 1.45;
+}
+
+.ai-message__markdown {
+  display: grid;
+  gap: 0.45rem;
+}
+
+.ai-message__markdown ul {
+  display: grid;
+  gap: 0.25rem;
+  padding-left: 1.1rem;
+}
+
+.ai-message__markdown li {
+  padding-left: 0.15rem;
+}
+
+.ai-message__markdown strong {
+  color: rgba(248, 250, 252, 0.96);
+  font-weight: 800;
+}
+
+.ai-message__markdown code {
+  border-radius: 0.35rem;
+  padding: 0.08rem 0.28rem;
+  background: rgba(2, 6, 23, 0.58);
+  color: #bae6fd;
+  font-size: 0.76rem;
+}
+
+.ai-message__markdown a {
+  color: #93c5fd;
+  text-decoration: underline;
+  text-underline-offset: 0.16em;
 }
 
 .ai-composer {

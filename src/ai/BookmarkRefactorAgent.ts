@@ -12,9 +12,9 @@ import {
   type BookmarkRefactorScope,
 } from "./bookmarkRefactor";
 
-const CREATE_REFACTOR_PLAN_TOOL = "create_refactor_plan";
+export const CREATE_REFACTOR_PLAN_TOOL = "create_refactor_plan";
 
-const createRefactorPlanTool: AIToolDefinition = {
+export const createRefactorPlanTool: AIToolDefinition = {
   name: CREATE_REFACTOR_PLAN_TOOL,
   description:
     "Create a virtual bookmark refactor plan. The plan must not mutate real browser bookmarks.",

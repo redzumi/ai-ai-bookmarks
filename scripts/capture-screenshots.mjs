@@ -9,14 +9,10 @@ const distDir = path.join(projectRoot, "dist");
 const outputDir = path.join(projectRoot, "docs", "assets");
 
 const ensureBuild = () => {
-  const manifestPath = path.join(distDir, "manifest.json");
-
-  if (!fs.existsSync(manifestPath)) {
-    execFileSync("npm", ["run", "build"], {
-      cwd: projectRoot,
-      stdio: "inherit",
-    });
-  }
+  execFileSync("npm", ["run", "build"], {
+    cwd: projectRoot,
+    stdio: "inherit",
+  });
 };
 
 const findBrowserExecutable = () => {
@@ -241,11 +237,35 @@ const main = async () => {
       fullPage: false,
     });
 
+    await page.getByRole("button", { name: "AI Chat" }).click();
+    await waitFor(400);
+    await page
+      .locator(".ai-composer textarea")
+      .fill("Summarize my saved AI research links and suggest what needs cleanup.");
+    await waitFor(200);
+
+    await page.screenshot({
+      path: path.join(outputDir, "ai-ai-bookmarks-chat.png"),
+      fullPage: false,
+    });
+
+    await page.getByRole("button", { name: "AI Refactor" }).click();
+    await waitFor(400);
+    await page
+      .locator(".ai-panel--stage textarea")
+      .fill("Group providers, docs, benchmarks, and product references. Keep launch links separate.");
+    await waitFor(200);
+
+    await page.screenshot({
+      path: path.join(outputDir, "ai-ai-bookmarks-refactor.png"),
+      fullPage: false,
+    });
+
     await page.getByRole("button", { name: "Settings" }).click();
     await waitFor(400);
 
     await clickIfPresent(
-      page.locator("label.endpoint-option").filter({ hasText: "ProxyAPI OpenRouter" })
+      page.locator("label.endpoint-option").filter({ hasText: "Anthropic" })
     );
     await waitFor(200);
 

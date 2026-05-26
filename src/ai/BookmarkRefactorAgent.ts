@@ -134,6 +134,7 @@ export class BookmarkRefactorAgent {
           {
             task: "Create a two-level max future bookmark tree.",
             rules: [
+              "Call the create_refactor_plan tool. Do not answer in prose.",
               "Use only bookmark ids from the provided bookmarks.",
               "Assign each bookmark id to at most one folder.",
               "Put uncertain items in uncertainBookmarkIds.",

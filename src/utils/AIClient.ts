@@ -63,6 +63,9 @@ const parseJsonArguments = (raw: string) => {
   }
 };
 
+const shouldRetryWithoutToolChoice = (body: string) =>
+  body.toLowerCase().includes("tool_choice");
+
 export class AIClient {
   private storage = new Storage();
 
@@ -127,52 +130,107 @@ export class AIClient {
     tools: AIToolDefinition[];
   }): Promise<NormalizedToolCall> {
     const baseUrl = settings.baseUrl.replace(/\/$/, "");
+    const forceToolChoice = settings.provider !== "deepseek";
+    const result = await this.sendOpenAICompatibleToolRequest({
+      baseUrl,
+      forceToolChoice,
+      messages,
+      settings,
+      toolChoice,
+      tools,
+    });
+    const message = result.choices?.[0]?.message;
+    const toolCall = message?.tool_calls?.find(
+      (call) => call.function.name === toolChoice
+    );
+
+    if (toolCall) {
+      return {
+        id: toolCall.id ?? `${toolChoice}-${Date.now()}`,
+        name: toolCall.function.name,
+        arguments: parseJsonArguments(toolCall.function.arguments),
+      };
+    }
+
+    if (message?.content) {
+      return {
+        id: `${toolChoice}-${Date.now()}`,
+        name: toolChoice,
+        arguments: parseJsonArguments(message.content),
+      };
+    }
+
+    throw new Error(
+      `${getProviderOption(settings.provider).label} did not return the requested tool call.`
+    );
+  }
+
+  private async sendOpenAICompatibleToolRequest({
+    baseUrl,
+    forceToolChoice,
+    messages,
+    settings,
+    toolChoice,
+    tools,
+  }: {
+    baseUrl: string;
+    forceToolChoice: boolean;
+    messages: AIChatMessage[];
+    settings: AIProviderSettings;
+    toolChoice: string;
+    tools: AIToolDefinition[];
+  }): Promise<OpenAIChatCompletionsResponse> {
+    const body = {
+      model: settings.model,
+      messages,
+      tools: tools.map((tool) => ({
+        type: "function",
+        function: {
+          name: tool.name,
+          description: tool.description,
+          parameters: tool.parameters,
+        },
+      })),
+      ...(forceToolChoice
+        ? {
+            tool_choice: {
+              type: "function",
+              function: { name: toolChoice },
+            },
+          }
+        : {}),
+    };
     const response = await fetch(`${baseUrl}/chat/completions`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${settings.apiKey.trim()}`,
       },
-      body: JSON.stringify({
-        model: settings.model,
-        messages,
-        tools: tools.map((tool) => ({
-          type: "function",
-          function: {
-            name: tool.name,
-            description: tool.description,
-            parameters: tool.parameters,
-          },
-        })),
-        tool_choice: {
-          type: "function",
-          function: { name: toolChoice },
-        },
-      }),
+      body: JSON.stringify(body),
     });
 
     if (!response.ok) {
+      const responseBody = await response.text();
+
+      if (forceToolChoice && shouldRetryWithoutToolChoice(responseBody)) {
+        return this.sendOpenAICompatibleToolRequest({
+          baseUrl,
+          forceToolChoice: false,
+          messages,
+          settings,
+          toolChoice,
+          tools,
+        });
+      }
+
       throw new Error(
-        `${getProviderOption(settings.provider).label} request failed with ${response.status}`
+        `${getProviderOption(settings.provider).label} request failed with ${
+          response.status
+        }: ${responseBody}`
       );
     }
 
-    const result = (await response.json()) as OpenAIChatCompletionsResponse;
-    const toolCall = result.choices?.[0]?.message?.tool_calls?.find(
-      (call) => call.function.name === toolChoice
-    );
-
-    if (!toolCall) {
-      throw new Error(
-        `${getProviderOption(settings.provider).label} did not return the requested tool call.`
-      );
-    }
-
-    return {
-      id: toolCall.id ?? `${toolChoice}-${Date.now()}`,
-      name: toolCall.function.name,
-      arguments: parseJsonArguments(toolCall.function.arguments),
-    };
+    return (await response.json()) as OpenAIChatCompletionsResponse;
   }
 
   private async createAnthropicToolCall({

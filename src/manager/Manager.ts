@@ -5,7 +5,13 @@ import {
   normalizeBookmarkImport,
   type BookmarkJsonNode,
   serializeBookmarkNode,
+  serializeBookmarkTree,
 } from "../utils/bookmarkJson";
+import type {
+  AppliedRefactorRecord,
+  BookmarkRefactorPlan,
+  BookmarkRefactorPlanFolder,
+} from "../ai/bookmarkRefactor";
 
 export enum ManagerStatus {
   idle = "idle",
@@ -27,6 +33,7 @@ export type CategoriesByFolder = Record<string, Categories>;
 const CATEGORIES_STORAGE_KEY = "categories-by-folder";
 const LEGACY_CATEGORIES_STORAGE_KEY = "categories";
 const BOOKMARK_ICONS_STORAGE_KEY = "bookmark-icons";
+const APPLIED_REFACTOR_HISTORY_KEY = "applied-refactor-history";
 
 export class Manager extends SimpleEventEmitter {
   public status: ManagerStatus = ManagerStatus.idle;
@@ -123,6 +130,87 @@ export class Manager extends SimpleEventEmitter {
     }
 
     await this.loadBookmarks();
+  }
+
+  async exportBookmarkSnapshotAsJson({
+    bookmarks,
+    title,
+  }: {
+    bookmarks: Bookmark[];
+    title: string;
+  }) {
+    return JSON.stringify(
+      {
+        exportedAt: new Date().toISOString(),
+        root: {
+          title,
+          children: serializeBookmarkTree(bookmarks),
+        },
+        version: 1,
+      },
+      null,
+      2
+    );
+  }
+
+  async applyRefactorPlan(plan: BookmarkRefactorPlan, backupJson: string) {
+    if (!chrome?.bookmarks) {
+      throw new Error("Chrome bookmarks API is not available");
+    }
+
+    const createdFolderIds: string[] = [];
+    const movedBookmarkIds: string[] = [];
+    const renamedBookmarkIds: string[] = [];
+
+    const applyFolder = async (
+      folder: BookmarkRefactorPlanFolder,
+      parentId: string
+    ) => {
+      const createdFolder = await this.createFolder(parentId, folder.title);
+      createdFolderIds.push(createdFolder.id);
+
+      for (const bookmarkId of folder.bookmarkIds) {
+        await this.moveBookmark(bookmarkId, createdFolder.id);
+        movedBookmarkIds.push(bookmarkId);
+      }
+
+      for (const child of folder.children ?? []) {
+        await applyFolder(child, createdFolder.id);
+      }
+    };
+
+    for (const folder of plan.folders) {
+      await applyFolder(folder, plan.scope.parentFolderId);
+    }
+
+    if (plan.preferences.renameBookmarks) {
+      for (const suggestion of plan.renameSuggestions) {
+        await this.renameBookmark(suggestion.bookmarkId, suggestion.title);
+        renamedBookmarkIds.push(suggestion.bookmarkId);
+      }
+    }
+
+    await this.loadBookmarks();
+
+    const record: AppliedRefactorRecord = {
+      appliedAt: new Date().toISOString(),
+      backupJson,
+      createdFolderIds,
+      movedBookmarkIds,
+      planId: plan.id,
+      renamedBookmarkIds,
+    };
+
+    const history = await this.storage.getJSON<AppliedRefactorRecord[]>(
+      APPLIED_REFACTOR_HISTORY_KEY,
+      []
+    );
+    await this.storage.setJSON(APPLIED_REFACTOR_HISTORY_KEY, [
+      record,
+      ...history.slice(0, 9),
+    ]);
+
+    return record;
   }
 
   async handleBookmarks(bookmarks: Bookmark[] = this.bookmarks, folderId = "all") {
@@ -264,6 +352,57 @@ export class Manager extends SimpleEventEmitter {
     }
 
     return createdNode;
+  }
+
+  private async createFolder(parentId: string, title: string) {
+    return await new Promise<chrome.bookmarks.BookmarkTreeNode>(
+      (resolve, reject) => {
+        chrome.bookmarks.create({ parentId, title }, (created) => {
+          const lastError = chrome.runtime?.lastError;
+
+          if (lastError) {
+            reject(new Error(lastError.message));
+            return;
+          }
+
+          resolve(created);
+        });
+      }
+    );
+  }
+
+  private async moveBookmark(bookmarkId: string, parentId: string) {
+    return await new Promise<chrome.bookmarks.BookmarkTreeNode>(
+      (resolve, reject) => {
+        chrome.bookmarks.move(bookmarkId, { parentId }, (moved) => {
+          const lastError = chrome.runtime?.lastError;
+
+          if (lastError) {
+            reject(new Error(lastError.message));
+            return;
+          }
+
+          resolve(moved);
+        });
+      }
+    );
+  }
+
+  private async renameBookmark(bookmarkId: string, title: string) {
+    return await new Promise<chrome.bookmarks.BookmarkTreeNode>(
+      (resolve, reject) => {
+        chrome.bookmarks.update(bookmarkId, { title }, (updated) => {
+          const lastError = chrome.runtime?.lastError;
+
+          if (lastError) {
+            reject(new Error(lastError.message));
+            return;
+          }
+
+          resolve(updated);
+        });
+      }
+    );
   }
 
   readBookmarks(tree: Bookmark[], items: Bookmark[]) {

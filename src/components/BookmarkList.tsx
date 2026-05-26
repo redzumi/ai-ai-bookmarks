@@ -5,6 +5,8 @@ type Props = {
   bookmarks: Bookmark[];
   bookmarkIcons: BookmarkIconsById;
   onSetBookmarkIcon: (bookmarkId: string, value: string | null) => Promise<void>;
+  onToggleBookmarkSelection: (bookmarkId: string, selected: boolean) => void;
+  selectedBookmarkIds: Set<string>;
 };
 
 const getHost = (url: string | undefined) => {
@@ -118,10 +120,14 @@ const BookmarkRow = ({
   bookmark,
   bookmarkIcon,
   onSetBookmarkIcon,
+  onToggleBookmarkSelection,
+  selected,
 }: {
   bookmark: Bookmark;
   bookmarkIcon?: BookmarkIcon;
   onSetBookmarkIcon: (bookmarkId: string, value: string | null) => Promise<void>;
+  onToggleBookmarkSelection: (bookmarkId: string, selected: boolean) => void;
+  selected: boolean;
 }) => {
   const host = getHost(bookmark.url);
   const { isVisible, ref } = useInView();
@@ -166,7 +172,15 @@ const BookmarkRow = ({
 
   return (
     <div ref={ref} className="bookmark-row">
-      <input type="checkbox" className="checkbox checkbox-sm" />
+      <input
+        type="checkbox"
+        className="checkbox checkbox-sm"
+        checked={selected}
+        aria-label={`Select ${bookmark.title || "Untitled"}`}
+        onChange={(event) =>
+          onToggleBookmarkSelection(bookmark.id, event.target.checked)
+        }
+      />
       <button
         type="button"
         className="bookmark-row__icon"
@@ -220,6 +234,8 @@ export function BookmarkList({
   bookmarks,
   bookmarkIcons,
   onSetBookmarkIcon,
+  onToggleBookmarkSelection,
+  selectedBookmarkIds,
 }: Props) {
   if (bookmarks.length === 0) {
     return <div className="empty-state">No bookmarks in this folder.</div>;
@@ -234,6 +250,8 @@ export function BookmarkList({
             bookmark={bookmark}
             bookmarkIcon={bookmarkIcons[bookmark.id]}
             onSetBookmarkIcon={onSetBookmarkIcon}
+            onToggleBookmarkSelection={onToggleBookmarkSelection}
+            selected={selectedBookmarkIds.has(bookmark.id)}
           />
         );
       })}

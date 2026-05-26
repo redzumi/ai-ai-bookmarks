@@ -1,11 +1,12 @@
 import {
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ChangeEvent,
   type FormEvent,
 } from "react";
-import { manager, ManagerStatus } from "./manager/Manager";
+import { manager, ManagerStatus, type Bookmark } from "./manager/Manager";
 import {
   DEFAULT_OPENAI_SETTINGS,
   sanitizeOpenAISettings,
@@ -13,6 +14,16 @@ import {
 } from "./settings/openai";
 import { openAIClient } from "./utils/OpenAIClient";
 import { useBookmarkWorkspace } from "./hooks/useBookmarkWorkspace";
+import { collectLeafBookmarks } from "./utils/bookmarkTree";
+import { bookmarkRefactorAgent } from "./ai/BookmarkRefactorAgent";
+import {
+  DEFAULT_REFACTOR_PREFERENCES,
+  type AppliedRefactorRecord,
+  type BookmarkNamingPreset,
+  type BookmarkRefactorPlan,
+  type BookmarkRefactorPreferences,
+  type BookmarkRefactorScopeMode,
+} from "./ai/bookmarkRefactor";
 import { FolderSidebar } from "./components/FolderSidebar";
 import { BookmarkList } from "./components/BookmarkList";
 import { SettingsPanel } from "./components/SettingsPanel";
@@ -21,6 +32,50 @@ import fullLogo from "./assets/full-logo.svg";
 import "./App.css";
 
 type View = "bookmarks" | "settings";
+
+const scopeLabels: Record<BookmarkRefactorScopeMode, string> = {
+  allBookmarks: "All bookmarks",
+  currentFolder: "Current folder",
+  selectedBookmarks: "Selected bookmarks",
+};
+
+const namingPresetLabels: Record<BookmarkNamingPreset, string> = {
+  custom: "Custom",
+  dev: "Dev",
+  emoji: "Emoji",
+  practical: "Practical",
+  short: "Short",
+};
+
+const buildPathByBookmarkId = (tree: Bookmark[]) => {
+  const pathByBookmarkId: Record<string, string> = {};
+
+  const walk = (nodes: Bookmark[], trail: string[]) => {
+    for (const node of nodes) {
+      const nextTrail = node.folder ? [...trail, node.title || "Untitled"] : trail;
+
+      if (!node.folder) {
+        pathByBookmarkId[node.id] = trail.join(" / ");
+      }
+
+      if (node.children?.length) {
+        walk(node.children as Bookmark[], nextTrail);
+      }
+    }
+  };
+
+  walk(tree, []);
+  return pathByBookmarkId;
+};
+
+const countPlanFolderBookmarks = (
+  folder: BookmarkRefactorPlan["folders"][number]
+): number =>
+  folder.bookmarkIds.length +
+  (folder.children ?? []).reduce(
+    (total, child) => total + countPlanFolderBookmarks(child),
+    0
+  );
 
 function App() {
   const [status, setStatus] = useState(manager.status);
@@ -32,11 +87,28 @@ function App() {
   );
   const [isSavingSettings, setIsSavingSettings] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [selectedBookmarkIds, setSelectedBookmarkIds] = useState<Set<string>>(
+    () => new Set()
+  );
+  const [refactorScopeMode, setRefactorScopeMode] =
+    useState<BookmarkRefactorScopeMode>("currentFolder");
+  const [refactorPreferences, setRefactorPreferences] =
+    useState<BookmarkRefactorPreferences>(DEFAULT_REFACTOR_PREFERENCES);
+  const [chatInput, setChatInput] = useState("");
+  const [chatMessages, setChatMessages] = useState<string[]>([
+    "Tell the agent how you want this bookmark area organized.",
+  ]);
+  const [activePlan, setActivePlan] = useState<BookmarkRefactorPlan | null>(null);
+  const [lastApplyRecord, setLastApplyRecord] =
+    useState<AppliedRefactorRecord | null>(null);
+  const [isPlanning, setIsPlanning] = useState(false);
+  const [isApplyingPlan, setIsApplyingPlan] = useState(false);
 
   const {
     activeNode,
     activeFolderId,
     activeSubfolderId,
+    bookmarkTree,
     bookmarkIcons,
     categories,
     currentBookmarks,
@@ -46,6 +118,25 @@ function App() {
     setBookmarkIcon,
     setActiveSubfolderId,
   } = useBookmarkWorkspace();
+
+  const allLeafBookmarks = useMemo(
+    () =>
+      collectLeafBookmarks({
+        id: "root",
+        title: "All",
+        folder: true,
+        children: bookmarkTree,
+      }),
+    [bookmarkTree]
+  );
+  const pathByBookmarkId = useMemo(
+    () => buildPathByBookmarkId(bookmarkTree),
+    [bookmarkTree]
+  );
+  const selectedBookmarks = useMemo(
+    () => allLeafBookmarks.filter((bookmark) => selectedBookmarkIds.has(bookmark.id)),
+    [allLeafBookmarks, selectedBookmarkIds]
+  );
 
   useEffect(() => {
     const handleStatusUpdate = (nextStatus: ManagerStatus) => {
@@ -62,6 +153,17 @@ function App() {
   useEffect(() => {
     void openAIClient.getSettings().then(setSettings).catch(console.error);
   }, []);
+
+  useEffect(() => {
+    setSelectedBookmarkIds((current) => {
+      const existingIds = new Set(allLeafBookmarks.map((bookmark) => bookmark.id));
+      const next = new Set(
+        [...current].filter((bookmarkId) => existingIds.has(bookmarkId))
+      );
+
+      return next.size === current.size ? current : next;
+    });
+  }, [allLeafBookmarks]);
 
   const handledBookmarksCount = Object.values(categories).reduce(
     (total, category) => total + category.length,
@@ -169,6 +271,138 @@ function App() {
     }
   };
 
+  const toggleBookmarkSelection = (bookmarkId: string, selected: boolean) => {
+    setSelectedBookmarkIds((current) => {
+      const next = new Set(current);
+
+      if (selected) {
+        next.add(bookmarkId);
+      } else {
+        next.delete(bookmarkId);
+      }
+
+      return next;
+    });
+  };
+
+  const updateRefactorPreference = (
+    key: keyof BookmarkRefactorPreferences,
+    value: string | boolean
+  ) => {
+    setRefactorPreferences((current) => ({
+      ...current,
+      [key]: value,
+    }));
+  };
+
+  const getRefactorBookmarks = () => {
+    if (refactorScopeMode === "allBookmarks") {
+      return allLeafBookmarks;
+    }
+
+    if (refactorScopeMode === "selectedBookmarks") {
+      return selectedBookmarks;
+    }
+
+    return currentBookmarks;
+  };
+
+  const createRefactorPlan = async () => {
+    if (!activeNode?.id) {
+      setErrorMessage("Select a folder before planning with AI");
+      return;
+    }
+
+    const bookmarks = getRefactorBookmarks();
+
+    if (bookmarks.length === 0) {
+      setErrorMessage("There are no bookmarks in the selected AI scope");
+      return;
+    }
+
+    setIsPlanning(true);
+    setErrorMessage(null);
+    setLastApplyRecord(null);
+
+    try {
+      const chatInstruction =
+        chatInput.trim() ||
+        "Refactor these bookmarks into a useful two-level folder structure.";
+      const plan = await bookmarkRefactorAgent.createPlan({
+        bookmarks,
+        chatInstruction,
+        pathByBookmarkId,
+        preferences: refactorPreferences,
+        scope: {
+          mode: refactorScopeMode,
+          parentFolderId: activeNode.id,
+          parentFolderTitle: activeNode.title || "Bookmarks",
+          bookmarkIds: bookmarks.map((bookmark) => bookmark.id),
+        },
+      });
+
+      setActivePlan(plan);
+      setChatMessages((current) => [
+        ...current,
+        `You: ${chatInstruction}`,
+        `Agent: ${plan.summary}`,
+      ]);
+    } catch (error) {
+      console.error(error);
+      setErrorMessage(
+        error instanceof Error ? error.message : "Failed to create AI plan"
+      );
+    } finally {
+      setIsPlanning(false);
+    }
+  };
+
+  const applyRefactorPlan = async () => {
+    if (!activePlan) {
+      return;
+    }
+
+    const confirmed = window.confirm(
+      "Apply this AI refactor plan to your real Chrome bookmarks?"
+    );
+
+    if (!confirmed) {
+      return;
+    }
+
+    setIsApplyingPlan(true);
+    setErrorMessage(null);
+
+    try {
+      const planBookmarkIds = new Set(activePlan.scope.bookmarkIds);
+      const backupJson =
+        activePlan.scope.mode === "currentFolder" && activeNode
+          ? await manager.exportBookmarksAsJson(activeNode)
+          : await manager.exportBookmarkSnapshotAsJson({
+              bookmarks: allLeafBookmarks.filter((bookmark) =>
+                planBookmarkIds.has(bookmark.id)
+              ),
+              title: `${activePlan.scope.parentFolderTitle} backup`,
+            });
+      const record = await manager.applyRefactorPlan(activePlan, backupJson);
+
+      setLastApplyRecord(record);
+      setActivePlan(null);
+      setSelectedBookmarkIds(new Set());
+      setChatMessages((current) => [
+        ...current,
+        `Applied plan ${record.planId}: moved ${record.movedBookmarkIds.length} bookmarks.`,
+      ]);
+    } catch (error) {
+      console.error(error);
+      setErrorMessage(
+        error instanceof Error ? error.message : "Failed to apply AI plan"
+      );
+    } finally {
+      setIsApplyingPlan(false);
+    }
+  };
+
   return (
     <div className="app">
       <div className="app-shell-glow app-shell-glow--one" aria-hidden="true" />
@@ -246,15 +480,14 @@ function App() {
                   Folders
                 </button>
 
-                <span className="tooltip tooltip-bottom" data-tip="Coming soon">
-                  <button
-                    type="button"
-                    className="btn btn-neutral btn-sm app-ai-button"
-                    disabled
-                  >
-                    Update with AI
-                  </button>
-                </span>
+                <button
+                  type="button"
+                  className="btn btn-neutral btn-sm app-ai-button"
+                  disabled={isPlanning}
+                  onClick={createRefactorPlan}
+                >
+                  {isPlanning ? "Planning..." : "Refactor with AI"}
+                </button>
               </>
             )}
           </div>
@@ -333,6 +566,8 @@ function App() {
                 bookmarks={currentBookmarks}
                 bookmarkIcons={bookmarkIcons}
                 onSetBookmarkIcon={setBookmarkIcon}
+                onToggleBookmarkSelection={toggleBookmarkSelection}
+                selectedBookmarkIds={selectedBookmarkIds}
               />
 
               {Object.keys(categories).length > 0 && (
@@ -346,6 +581,163 @@ function App() {
                 </div>
               )}
             </section>
+
+            <aside className="ai-panel">
+              <div className="ai-panel__header">
+                <div>
+                  <span className="ai-panel__eyebrow">Agent</span>
+                  <h2>AI refactor</h2>
+                </div>
+                <span className="ai-panel__badge">
+                  {selectedBookmarkIds.size} selected
+                </span>
+              </div>
+
+              <label className="ai-field">
+                <span>Scope</span>
+                <select
+                  className="select select-bordered select-sm"
+                  value={refactorScopeMode}
+                  onChange={(event) =>
+                    setRefactorScopeMode(
+                      event.target.value as BookmarkRefactorScopeMode
+                    )
+                  }
+                >
+                  {Object.entries(scopeLabels).map(([value, label]) => (
+                    <option key={value} value={value}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="ai-field">
+                <span>Naming</span>
+                <select
+                  className="select select-bordered select-sm"
+                  value={refactorPreferences.namingPreset}
+                  onChange={(event) =>
+                    updateRefactorPreference(
+                      "namingPreset",
+                      event.target.value as BookmarkNamingPreset
+                    )
+                  }
+                >
+                  {Object.entries(namingPresetLabels).map(([value, label]) => (
+                    <option key={value} value={value}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="ai-check">
+                <input
+                  type="checkbox"
+                  className="checkbox checkbox-sm"
+                  checked={refactorPreferences.renameBookmarks}
+                  onChange={(event) =>
+                    updateRefactorPreference("renameBookmarks", event.target.checked)
+                  }
+                />
+                <span>Suggest bookmark renames</span>
+              </label>
+
+              <label className="ai-field">
+                <span>Custom instruction</span>
+                <textarea
+                  className="textarea textarea-bordered"
+                  rows={3}
+                  value={refactorPreferences.customInstruction}
+                  onChange={(event) =>
+                    updateRefactorPreference(
+                      "customInstruction",
+                      event.target.value
+                    )
+                  }
+                  placeholder="Example: keep work links unchanged, group docs by provider"
+                />
+              </label>
+
+              <div className="ai-chat">
+                {chatMessages.map((message, index) => (
+                  <p key={`${message}-${index}`}>{message}</p>
+                ))}
+              </div>
+
+              <label className="ai-field">
+                <span>Message</span>
+                <textarea
+                  className="textarea textarea-bordered"
+                  rows={3}
+                  value={chatInput}
+                  onChange={(event) => setChatInput(event.target.value)}
+                  placeholder="Organize this into dev, product, design, and reading"
+                />
+              </label>
+
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                disabled={isPlanning}
+                onClick={createRefactorPlan}
+              >
+                {isPlanning ? "Planning..." : "Create virtual plan"}
+              </button>
+
+              {activePlan && (
+                <div className="ai-plan">
+                  <div className="ai-plan__header">
+                    <span>Future tree</span>
+                    <b>{activePlan.scope.bookmarkIds.length}</b>
+                  </div>
+                  <p>{activePlan.summary}</p>
+
+                  <div className="ai-plan__tree">
+                    {activePlan.folders.map((folder) => (
+                      <div key={folder.title} className="ai-plan-folder">
+                        <div className="ai-plan-folder__row">
+                          <span>{folder.title}</span>
+                          <b>{countPlanFolderBookmarks(folder)}</b>
+                        </div>
+                        {(folder.children ?? []).map((child) => (
+                          <div
+                            key={`${folder.title}-${child.title}`}
+                            className="ai-plan-folder__row ai-plan-folder__row--child"
+                          >
+                            <span>{child.title}</span>
+                            <b>{child.bookmarkIds.length}</b>
+                          </div>
+                        ))}
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="ai-plan__meta">
+                    <span>Unchanged {activePlan.unchangedBookmarkIds.length}</span>
+                    <span>Uncertain {activePlan.uncertainBookmarkIds.length}</span>
+                    <span>Renames {activePlan.renameSuggestions.length}</span>
+                  </div>
+
+                  <button
+                    type="button"
+                    className="btn btn-outline btn-sm"
+                    disabled={isApplyingPlan}
+                    onClick={applyRefactorPlan}
+                  >
+                    {isApplyingPlan ? "Applying..." : "Apply with backup"}
+                  </button>
+                </div>
+              )}
+
+              {lastApplyRecord && (
+                <div className="ai-apply-record">
+                  Applied {lastApplyRecord.movedBookmarkIds.length} moves. Backup
+                  saved in local history.
+                </div>
+              )}
+            </aside>
           </div>
         )}
         <input

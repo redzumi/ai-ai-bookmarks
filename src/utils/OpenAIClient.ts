@@ -10,8 +10,32 @@ type OpenAIChatCompletionsResponse = {
   choices?: Array<{
     message?: {
       content?: string;
+      tool_calls?: OpenAIToolCall[];
     };
   }>;
+};
+
+export type OpenAIChatMessage = {
+  role: "system" | "user" | "assistant" | "tool";
+  content: string;
+};
+
+export type OpenAIToolDefinition = {
+  type: "function";
+  function: {
+    name: string;
+    description: string;
+    parameters: Record<string, unknown>;
+  };
+};
+
+export type OpenAIToolCall = {
+  id?: string;
+  type: "function";
+  function: {
+    name: string;
+    arguments: string;
+  };
 };
 
 export class OpenAIClient {
@@ -31,6 +55,45 @@ export class OpenAIClient {
   }
 
   async sendRequest(prompt: string): Promise<OpenAIChatCompletionsResponse> {
+    return this.sendChatRequest({
+      messages: [
+        {
+          role: "system",
+          content: "You are a browser bookmark manager",
+        },
+        { role: "user", content: prompt },
+      ],
+      responseFormat: { type: "json_object" },
+    });
+  }
+
+  async sendToolRequest({
+    messages,
+    tools,
+    toolChoice,
+  }: {
+    messages: OpenAIChatMessage[];
+    tools: OpenAIToolDefinition[];
+    toolChoice?: string;
+  }): Promise<OpenAIChatCompletionsResponse> {
+    return this.sendChatRequest({
+      messages,
+      tools,
+      toolChoice,
+    });
+  }
+
+  private async sendChatRequest({
+    messages,
+    responseFormat,
+    tools,
+    toolChoice,
+  }: {
+    messages: OpenAIChatMessage[];
+    responseFormat?: Record<string, unknown>;
+    tools?: OpenAIToolDefinition[];
+    toolChoice?: string;
+  }): Promise<OpenAIChatCompletionsResponse> {
     const settings = await this.getSettings();
 
     if (!settings.token.trim()) {
@@ -47,14 +110,17 @@ export class OpenAIClient {
       },
       body: JSON.stringify({
         model: settings.model.trim() || DEFAULT_OPENAI_SETTINGS.model,
-        response_format: { type: "json_object" },
-        messages: [
-          {
-            role: "system",
-            content: "You are a browser bookmark manager",
-          },
-          { role: "user", content: prompt },
-        ],
+        ...(responseFormat ? { response_format: responseFormat } : {}),
+        messages,
+        ...(tools ? { tools } : {}),
+        ...(toolChoice
+          ? {
+              tool_choice: {
+                type: "function",
+                function: { name: toolChoice },
+              },
+            }
+          : {}),
       }),
     });
 

@@ -566,6 +566,55 @@ function App() {
     }
   };
 
+  const renderPlanPreview = (
+    plan: BookmarkRefactorPlan,
+    title: string,
+    applyLabel: string
+  ) => (
+    <div className="ai-plan">
+      <div className="ai-plan__header">
+        <span>{title}</span>
+        <b>{plan.scope.bookmarkIds.length}</b>
+      </div>
+      <p>{plan.summary}</p>
+
+      <div className="ai-plan__tree" aria-label="Future bookmark tree">
+        {plan.folders.map((folder) => (
+          <div key={folder.title} className="ai-plan-folder">
+            <div className="ai-plan-folder__row">
+              <span>{folder.title}</span>
+              <b>{countPlanFolderBookmarks(folder)}</b>
+            </div>
+            {(folder.children ?? []).map((child) => (
+              <div
+                key={`${folder.title}-${child.title}`}
+                className="ai-plan-folder__row ai-plan-folder__row--child"
+              >
+                <span>{child.title}</span>
+                <b>{child.bookmarkIds.length}</b>
+              </div>
+            ))}
+          </div>
+        ))}
+      </div>
+
+      <div className="ai-plan__meta">
+        <span>Unchanged {plan.unchangedBookmarkIds.length}</span>
+        <span>Uncertain {plan.uncertainBookmarkIds.length}</span>
+        <span>Renames {plan.renameSuggestions.length}</span>
+      </div>
+
+      <button
+        type="button"
+        className="btn btn-outline btn-sm"
+        disabled={isApplyingPlan}
+        onClick={applyRefactorPlan}
+      >
+        {isApplyingPlan ? "Applying..." : applyLabel}
+      </button>
+    </div>
+  );
+
   const renderAgentChat = () => (
     <section className="agent-chat-stage">
       <div className="agent-chat">
@@ -640,23 +689,8 @@ function App() {
           </button>
         </div>
 
-        {activePlan && (
-          <div className="ai-plan">
-            <div className="ai-plan__header">
-              <span>Pending approval</span>
-              <b>{activePlan.scope.bookmarkIds.length}</b>
-            </div>
-            <p>{activePlan.summary}</p>
-            <button
-              type="button"
-              className="btn btn-outline btn-sm"
-              disabled={isApplyingPlan}
-              onClick={applyRefactorPlan}
-            >
-              {isApplyingPlan ? "Applying..." : "Approve and apply"}
-            </button>
-          </div>
-        )}
+        {activePlan &&
+          renderPlanPreview(activePlan, "Pending approval", "Approve and apply")}
       </div>
     </section>
   );
@@ -740,50 +774,8 @@ function App() {
         {isPlanning ? "Planning..." : "Draft default plan"}
       </button>
 
-      {activePlan && (
-        <div className="ai-plan">
-          <div className="ai-plan__header">
-            <span>Future tree</span>
-            <b>{activePlan.scope.bookmarkIds.length}</b>
-          </div>
-          <p>{activePlan.summary}</p>
-
-          <div className="ai-plan__tree">
-            {activePlan.folders.map((folder) => (
-              <div key={folder.title} className="ai-plan-folder">
-                <div className="ai-plan-folder__row">
-                  <span>{folder.title}</span>
-                  <b>{countPlanFolderBookmarks(folder)}</b>
-                </div>
-                {(folder.children ?? []).map((child) => (
-                  <div
-                    key={`${folder.title}-${child.title}`}
-                    className="ai-plan-folder__row ai-plan-folder__row--child"
-                  >
-                    <span>{child.title}</span>
-                    <b>{child.bookmarkIds.length}</b>
-                  </div>
-                ))}
-              </div>
-            ))}
-          </div>
-
-          <div className="ai-plan__meta">
-            <span>Unchanged {activePlan.unchangedBookmarkIds.length}</span>
-            <span>Uncertain {activePlan.uncertainBookmarkIds.length}</span>
-            <span>Renames {activePlan.renameSuggestions.length}</span>
-          </div>
-
-          <button
-            type="button"
-            className="btn btn-outline btn-sm"
-            disabled={isApplyingPlan}
-            onClick={applyRefactorPlan}
-          >
-            {isApplyingPlan ? "Applying..." : "Apply with backup"}
-          </button>
-        </div>
-      )}
+      {activePlan &&
+        renderPlanPreview(activePlan, "Future tree", "Apply with backup")}
 
       {lastApplyRecord && (
         <div className="ai-apply-record">

@@ -125,6 +125,39 @@ export class Manager extends SimpleEventEmitter {
     await this.loadBookmarks();
   }
 
+  async moveBookmarksToFolder(bookmarkIds: string[], parentId: string) {
+    if (!chrome?.bookmarks) {
+      throw new Error("Chrome bookmarks API is not available");
+    }
+
+    const uniqueBookmarkIds = [...new Set(bookmarkIds)].filter(Boolean);
+
+    if (uniqueBookmarkIds.length === 0) {
+      return [];
+    }
+
+    this.setStatus(ManagerStatus.processing);
+
+    try {
+      const movedBookmarks: chrome.bookmarks.BookmarkTreeNode[] = [];
+
+      for (const bookmarkId of uniqueBookmarkIds) {
+        const bookmark = this.bookmarks.find((item) => item.id === bookmarkId);
+
+        if (!bookmark || bookmark.folder || bookmark.parentId === parentId) {
+          continue;
+        }
+
+        movedBookmarks.push(await this.moveBookmark(bookmarkId, parentId));
+      }
+
+      await this.loadBookmarks();
+      return movedBookmarks;
+    } finally {
+      this.setStatus(ManagerStatus.idle);
+    }
+  }
+
   async exportBookmarkSnapshotAsJson({
     bookmarks,
     title,
